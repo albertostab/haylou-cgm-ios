@@ -1,5 +1,23 @@
 # Trio per iPhone — verifica tecnica della release 1.0.2
 
+## 9 dicembre 2026: primo avvio e avviso sul ramo
+
+L'utente ha installato l'app con Sideloadly e fornito una schermata del primo avvio.
+Questo conferma l'avvio, non il funzionamento di App Groups, CGM o Pod.
+L'IPA originale contiene `com-trio-branch=detached` e commit `0b29cd5`.
+Verificati oggi via Git: main ufficiale e tag v1.0.2 puntano entrambi a
+`0b29cd53415e7f0e668677749cad8daf81c68c2f`.
+Il controllo originale di Trio avvisa su qualsiasi nome diverso da main.
+Il checkout CI per SHA senza tag ha causato questo avviso: la verifica precedente
+dei metadati incorporati era incompleta.
+
+Correzione CI d76afaa: checkout del vero main ufficiale, guard sul commit fissato
+prima di compilare, e verifica obbligatoria di ramo/commit in BuildDetails.plist.
+Nessun avviso di sicurezza o algoritmo disattivato/modificato.
+Nuovo run: https://github.com/albertostab/haylou-cgm-ios/actions/runs/48412912763
+Al momento del controllo il run e' in coda: nessuna nuova IPA ancora verificata.
+L'IPA in Trio-output resta quella originale con il metadato detached.
+
 ## Sorgente e compilazione
 
 - Sorgente originale: [nightscout/Trio v1.0.2](https://github.com/nightscout/Trio/releases/tag/v1.0.2).
