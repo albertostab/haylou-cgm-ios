@@ -30,11 +30,13 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: nightscout/Trio
-          ref: ${{ env.TRIO_COMMIT }}
+          ref: main
           path: upstream
           persist-credentials: false
       - name: Select Xcode
         run: bash build-control/trio-build/select-xcode.sh
+      - name: Verify official release commit
+        run: python3 build-control/trio-build/prepare.py upstream
       - name: Run upstream algorithm unit tests
         working-directory: upstream
         run: |
@@ -59,7 +61,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           repository: nightscout/Trio
-          ref: ${{ env.TRIO_COMMIT }}
+          ref: main
           path: upstream
           submodules: recursive
           persist-credentials: false

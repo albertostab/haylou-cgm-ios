@@ -23,10 +23,17 @@ with zipfile.ZipFile(ipa) as archive:
     if "Payload/Trio.app/Info.plist" not in archive.namelist():
         raise SystemExit("Missing app payload")
 config = json.loads((Path(__file__).parent / "config.json").read_text(encoding="utf-8"))
+details = plistlib.loads((app / "BuildDetails.plist").read_bytes())
+if details.get("com-trio-branch") != "main":
+    raise SystemExit("Built app does not identify the official main branch")
+if details.get("com-trio-commit-sha") != config["upstream_commit"][:7]:
+    raise SystemExit("Built app commit metadata differs from the verified release pin")
 manifest = {
     "source": "https://github.com/nightscout/Trio",
     "release": "v1.0.2",
     "source_commit": config["upstream_commit"],
+    "build_branch": details["com-trio-branch"],
+    "embedded_source_commit": details["com-trio-commit-sha"],
     "algorithm_or_driver_changes": False,
     "code_signing": "disabled; user must sign separately",
     "team_identifier": "provided" if config.get("apple_team_id") else "COMPILATION PLACEHOLDER, not the user's Team ID",
