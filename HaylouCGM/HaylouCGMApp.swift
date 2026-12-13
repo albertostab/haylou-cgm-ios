@@ -40,7 +40,7 @@ struct HaylouCGMApp: App {
     var body: some Scene {
         WindowGroup {
             BridgeView(bridge: bridge)
-                .onChange(of: phase) { newPhase in
+                .onChange(of: phase, initial: true) { _, newPhase in
                     bridge.handleForeground(newPhase == .active)
                 }
         }
@@ -68,7 +68,7 @@ struct BridgeView: View {
                             Text("Lettura: \(df.string(from: reading.date))")
                                 .font(.caption)
                             if !reading.fresh { Text("ATTENZIONE: LETTURA NON RECENTE").foregroundStyle(.orange).fontWeight(.bold) }
-                            if reading.value < 70 { Text("IPOglicemia: verifica subito sul Libre e correggi secondo il tuo piano").foregroundStyle(.red).fontWeight(.bold).multilineTextAlignment(.center) }
+                            if reading.value < 70 { Text("IPOglicemia: verifica sul sensore e correggi secondo il tuo piano").foregroundStyle(.red).fontWeight(.bold).multilineTextAlignment(.center) }
                             if let a = reading.approx {
                                 Text("Display sperimentale: ≈\(a.shownFahrenheit) °F (±\(a.difference))").font(.caption)
                             } else {
@@ -119,12 +119,9 @@ struct BridgeView: View {
                             Toggle("Invia automaticamente nuove letture", isOn: Binding(
                                 get: { bridge.automatic }, set: { bridge.setAutomatic($0) }
                             ))
-                            Button("Avvia / recupera Live Activity") { bridge.startLiveActivity() }
-                                .buttonStyle(.bordered)
-                            Text("Live Activity sperimentale: nessuna garanzia a schermo spento. La glicemia sara visibile su schermata di blocco e Dynamic Island.").font(.caption)
                             Text("Polling 60 secondi quando l'app è attiva. In background, iOS decide quando eseguire controlli: nessuna frequenza garantita.")
                                 .font(.caption).foregroundStyle(.secondary)
-                            Text("Il valore sull'orologio è in °F e NON rappresenta una glicemia medica affidabile. Può rimanere vecchio quando l'app è sospesa. Non sostituisce il FreeStyle Libre né gli allarmi.")
+                            Text("Il valore sull'orologio è in °F e NON rappresenta una glicemia medica affidabile. Può rimanere vecchio quando l'app è sospesa. Per le decisioni usa il sensore e i suoi allarmi.")
                                 .font(.caption).foregroundStyle(.orange)
                         }
                     }

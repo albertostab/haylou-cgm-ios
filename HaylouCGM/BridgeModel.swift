@@ -40,10 +40,7 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
         let direction: String?
         let type: String?
     }
-    private var activityHistory: [GlucosePoint] = []
-    private var lastHistoryFetch: Date?
     private var accessoryCoordinator: AnyObject?
-    private var lastTimerFired: Date?
     private var eventStreams: [String: WatchEventStream] = [:]
     private var lastFindPhoneCheck: Date?
     private var pendingServices = Set<CBUUID>()
@@ -63,7 +60,7 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
     private var reconnectAttempt = 0
     private var retryWork: DispatchWorkItem?
     private var requestTask: URLSessionDataTask?
-    private var appInForeground = UIApplication.shared.applicationState == .active
+    private var appInForeground = false
     private static let eventDateFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "dd/MM HH:mm:ss"
@@ -77,7 +74,7 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
         UserDefaults.standard.set(eventLog, forKey: "background-event-log")
     }
     var diagnosticExport: String {
-        "Haylou CGM v0.4.1 watch-event parser; display never confirmed; age of last queued reading: \(lastQueuedReading > 0 ? String(Int(Date().timeIntervalSince1970 - Double(lastQueuedReading) / 1000)) : "unknown") seconds\n" + eventLog.reversed().joined(separator: "\n")
+        "Haylou CGM v0.4.2 RT2; display never confirmed; age of last queued reading: \(lastQueuedReading > 0 ? String(Int(Date().timeIntervalSince1970 - Double(lastQueuedReading) / 1000)) : "unknown") seconds\n" + eventLog.reversed().joined(separator: "\n")
     }
     private func endLease() {
         guard backgroundLease != .invalid else { return }
@@ -107,10 +104,6 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
     }
     private func resetGATT() {
         discovering = false; readyHandled = false; subscriptions.removeAll(); pendingServices.removeAll(); notificationRetries.removeAll(); eventStreams.removeAll(); writeCharacteristic = nil
-    }
-    func startLiveActivity() {
-        guard UIApplication.shared.applicationState == .active else { return }
-        LiveSession.shared.start(log: recordEvent)
     }
     private func retryConnection(immediate: Bool = false) {
         guard automatic, central != nil, central.state == .poweredOn, retryWork == nil else { return }
@@ -144,11 +137,6 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
         eventLog = UserDefaults.standard.stringArray(forKey: "background-event-log") ?? []
         lastQueuedReading = Int64(UserDefaults.standard.object(forKey: "last-queued-ms") as? Int ?? 0)
         if let t = UserDefaults.standard.object(forKey: "last-queued-at") as? Date { lastQueued = t }
-        if let data = UserDefaults.standard.data(forKey: "activity-history-cache"),
-           let history = try? JSONDecoder().decode([GlucosePoint].self, from: data) {
-            activityHistory = RefreshPolicy.mergeHistory([], incoming: history, now: Date())
-        }
-        lastHistoryFetch = UserDefaults.standard.object(forKey: "last-history-fetch") as? Date
         if #available(iOS 18.0, *), supportsAccessorySetup {
             accessoryCoordinator = RT2AccessorySetup(log: { [weak self] in self?.recordEvent($0) }, selected: { [weak self] id in
                 guard let self = self else { return }
@@ -182,7 +170,7 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
     }
     func clearEventLog() {
         eventLog = []; UserDefaults.standard.removeObject(forKey: "background-event-log")
-        recordEvent("New physical test; v0.4; iOS \(UIDevice.current.systemVersion); background refresh=\(UIApplication.shared.backgroundRefreshStatus.rawValue); low power=\(ProcessInfo.processInfo.isLowPowerModeEnabled)")
+        recordEvent("New physical test; v0.4.2; iOS \(UIDevice.current.systemVersion); background refresh=\(UIApplication.shared.backgroundRefreshStatus.rawValue); low power=\(ProcessInfo.processInfo.isLowPowerModeEnabled)")
     }
     func saveSettings() {
         let normalized = nightscoutURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -191,11 +179,6 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
               url.query == nil, url.fragment == nil else {
             nightscoutStatus = "URL Nightscout non valido: serve HTTPS"
             return
-        }
-        if normalized.trimmingCharacters(in: CharacterSet(charactersIn: "/")) != nightscoutURL {
-            activityHistory = []; lastHistoryFetch = nil
-            UserDefaults.standard.removeObject(forKey: "activity-history-cache")
-            UserDefaults.standard.removeObject(forKey: "last-history-fetch")
         }
         nightscoutURL = normalized.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         UserDefaults.standard.set(nightscoutURL, forKey: "nightscout-url")
@@ -212,12 +195,10 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
         if enabled {
             diagnostic = "Sessione abilitata; iOS può sospendere il polling a schermo bloccato"
             recordEvent("Invio automatico attivato")
-            startLiveActivity()
             restoreKnownDevice()
             refreshNow(reason: "automatic enabled")
             AppDelegate.scheduleBackgroundRefresh()
         } else {
-            LiveSession.shared.stop(log: recordEvent)
             cancelRefresh()
             retryWork?.cancel(); retryWork = nil
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshID)
@@ -228,14 +209,10 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
     private func restartTimerIfNeeded() {
         timer?.invalidate()
         timer = nil
-        guard automatic else { return }
+        guard automatic, appInForeground else { return }
         let newTimer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
-            guard let self = self, self.appInForeground || LiveSession.shared.isActive else { return }
-            let now = Date()
-            let gap = self.lastTimerFired.map { Int(now.timeIntervalSince($0)) } ?? 0
-            self.lastTimerFired = now
-            self.recordEvent("Timer callback observed; gap=\(gap)s; state=\(UIApplication.shared.applicationState.rawValue); callback is not proof of wake")
-            self.refreshNow(reason: self.appInForeground ? "foreground timer" : "timer callback while not active")
+            guard let self = self, self.appInForeground else { return }
+            self.refreshNow(reason: "foreground timer")
         }
         RunLoop.main.add(newTimer, forMode: .common)
         timer = newTimer
@@ -243,10 +220,11 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
     func handleForeground(_ foreground: Bool) {
         guard appInForeground != foreground else { return }
         appInForeground = foreground
+        restartTimerIfNeeded()
         if foreground {
             diagnostic = "In primo piano: controllo immediato Nightscout"
             recordEvent("App in primo piano")
-            if automatic { startLiveActivity(); restoreKnownDevice(); refreshNow(reason: "foreground") }
+            if automatic { refreshNow(reason: "foreground") }
         } else {
             diagnostic = "In background: aggiornamenti solo se iOS concede esecuzione"
             recordEvent("App in background o schermo bloccato")
@@ -276,17 +254,13 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
         inFlight = true
         requestStarted = Date(); requestGeneration = UUID()
         let generation = requestGeneration
-        let fullHistory = RefreshPolicy.includeHistory(foreground: UIApplication.shared.applicationState == .active, lastHistory: lastHistoryFetch, now: Date())
-        backgroundLease = UIApplication.shared.beginBackgroundTask(withName: "Nightscout and ActivityKit refresh") { [weak self] in
+        backgroundLease = UIApplication.shared.beginBackgroundTask(withName: "Nightscout to RT2") { [weak self] in
             DispatchQueue.main.async { self?.recordEvent("Finite background execution expired"); self?.cancelRefresh(ifGeneration: generation) }
         }
         recordEvent("Nightscout request execution state=\(UIApplication.shared.applicationState.rawValue); finite lease=\(backgroundLease != .invalid)")
         requestCompletions.append(completion)
         var components = URLComponents(url: base.appendingPathComponent("api/v1/entries/sgv.json"), resolvingAgainstBaseURL: false)
-        let historyStart = Int64(Date().addingTimeInterval(-24 * 3600).timeIntervalSince1970 * 1000)
-        var items = [URLQueryItem(name: "count", value: fullHistory ? "10000" : "3")]
-        if fullHistory { items.append(URLQueryItem(name: "find[date][$gte]", value: String(historyStart))) }
-        recordEvent(fullHistory ? "Nightscout scope=24h foreground history" : "Nightscout scope=latest 3; cached graph preserved")
+        var items = [URLQueryItem(name: "count", value: "3")]
         if !token.isEmpty { items.append(URLQueryItem(name: "token", value: token)) }
         components?.queryItems = items
         guard let apiURL = components?.url else {
@@ -324,26 +298,13 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
                         self.finishRefresh(false); return
                     }
                     self.recordEvent("CGM timestamp=\(fresh.timestampMS); age=\(Int(fresh.ageSeconds))s")
-                    let history = readings.reversed().filter { $0.timestampMS >= historyStart && $0.ageSeconds >= 0 }
-                    self.activityHistory = RefreshPolicy.mergeHistory(self.activityHistory, incoming: history.map { GlucosePoint(date: $0.date, value: $0.value) }, now: Date())
-                    if fullHistory {
-                        self.lastHistoryFetch = Date()
-                        UserDefaults.standard.set(self.lastHistoryFetch, forKey: "last-history-fetch")
-                    }
-                    if let cache = try? JSONEncoder().encode(self.activityHistory) {
-                        UserDefaults.standard.set(cache, forKey: "activity-history-cache")
-                    }
-                    self.recordEvent("Nightscout returned=\(readings.count); graph cache=\(self.activityHistory.count) samples")
                     self.latest = fresh
                     self.lastNightscoutSuccess = Date()
                     UserDefaults.standard.set(self.lastNightscoutSuccess, forKey: "last-nightscout-success")
                     self.recordEvent(fresh.fresh ? "Nightscout: risposta valida" : "Nightscout: risposta obsoleta, non inviata")
                     self.nightscoutStatus = fresh.fresh ? "Lettura ricevuta da Nightscout" : "Lettura vecchia: invio bloccato"
                     if self.automatic { self.sendIfNew(fresh) }
-                    LiveSession.shared.update(history: self.activityHistory, direction: fresh.direction, glucose: fresh.value, reading: fresh.date, write: self.lastQueued, status: fresh.fresh ? "Nightscout recente; display non confermato" : "Dato obsoleto: invio bloccato", log: self.recordEvent) {
-                        guard generation == self.requestGeneration else { return }
-                        self.finishRefresh(true)
-                    }
+                    self.finishRefresh(true)
                 } catch {
                     self.nightscoutStatus = "Risposta Nightscout non decodificabile"
                     self.finishRefresh(false)
@@ -579,6 +540,7 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
         refreshNow(reason: findPhone ? "findPhoneStart" : "unclassified BLE event")
     }
     func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
+        guard peripheral.identifier == activePeripheral?.identifier else { return }
         if automatic, let pending = latest { sendIfNew(pending) }
     }
 }
