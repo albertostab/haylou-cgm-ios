@@ -41,13 +41,13 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
         let type: String?
     }
     private let live = LiveSession()
-    @Published private(set) var liveEnabled = UserDefaults.standard.object(forKey: "rt2-live") as? Bool ?? true
+    @Published private(set) var liveEnabled = UserDefaults.standard.object(forKey: "rt2-live-opt-in") as? Bool ?? false
     private var streamSummary = BLEStreamSummary()
     private var lastTimer: Date?
 
     func setLiveEnabled(_ enabled: Bool) {
         liveEnabled = enabled
-        UserDefaults.standard.set(enabled, forKey: "rt2-live")
+        UserDefaults.standard.set(enabled, forKey: "rt2-live-opt-in")
         if enabled { startLiveIfReady() } else { live.stop() }
     }
 
@@ -70,6 +70,8 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
     private var requestGeneration = UUID()
     private var requestStarted: Date?
     private var requestCompletions: [(Bool) -> Void] = []
+    private var scanID = UUID()
+    private var discoveryID = UUID()
     private var discovering = false
     private var readyHandled = false
     private var subscriptions = Set<String>()
@@ -90,7 +92,7 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
         UserDefaults.standard.set(eventLog, forKey: "background-event-log")
     }
     var diagnosticExport: String {
-        "Haylou CGM v0.5.0 RT2; display never confirmed; age of last queued reading: \(lastQueuedReading > 0 ? String(Int(Date().timeIntervalSince1970 - Double(lastQueuedReading) / 1000)) : "unknown") seconds\n" + eventLog.reversed().joined(separator: "\n")
+        "Haylou CGM v0.5.1 RT2; display never confirmed; age of last queued reading: \(lastQueuedReading > 0 ? String(Int(Date().timeIntervalSince1970 - Double(lastQueuedReading) / 1000)) : "unknown") seconds\n" + eventLog.reversed().joined(separator: "\n")
     }
     private func endLease() {
         guard backgroundLease != .invalid else { return }
@@ -116,7 +118,17 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
               peripheral.state == .connected, !discovering, !readyHandled else { return }
         discovering = true
         recordEvent("BLE discover services on authorized RT2 only")
+        let id = UUID()
+        discoveryID = id
         peripheral.discoverServices(nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self, weak peripheral] in
+            guard let self, let peripheral, self.discoveryID == id, self.discovering,
+                  self.activePeripheral === peripheral, peripheral.state == .connected else { return }
+            self.recordEvent("RT2 GATT timeout, retry with backoff")
+            self.resetGATT()
+            self.retryConnection()
+            self.central.cancelPeripheralConnection(peripheral)
+        }
     }
     private func resetGATT() {
         discovering = false; readyHandled = false; subscriptions.removeAll(); pendingServices.removeAll(); notificationRetries.removeAll(); eventStreams.removeAll(); writeCharacteristic = nil
@@ -146,6 +158,7 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
         nightscoutURL = UserDefaults.standard.string(forKey: "nightscout-url") ?? nightscoutURL
         token = KeychainStore.load()
         automatic = UserDefaults.standard.bool(forKey: "automatic-enabled")
+        if !liveEnabled { live.stop() }
         lastNightscoutCheck = UserDefaults.standard.object(forKey: "last-nightscout-check") as? Date
         lastNightscoutSuccess = UserDefaults.standard.object(forKey: "last-nightscout-success") as? Date
         lastBLEEvent = UserDefaults.standard.object(forKey: "last-ble-event") as? Date
@@ -189,7 +202,7 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
     func clearEventLog() {
         streamSummary = BLEStreamSummary()
         eventLog = []; UserDefaults.standard.removeObject(forKey: "background-event-log")
-        recordEvent("New physical test; v0.5.0; iOS \(UIDevice.current.systemVersion); background refresh=\(UIApplication.shared.backgroundRefreshStatus.rawValue); low power=\(ProcessInfo.processInfo.isLowPowerModeEnabled)")
+        recordEvent("New physical test; v0.5.1; iOS \(UIDevice.current.systemVersion); background refresh=\(UIApplication.shared.backgroundRefreshStatus.rawValue); low power=\(ProcessInfo.processInfo.isLowPowerModeEnabled)")
     }
     func saveSettings() {
         let normalized = nightscoutURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -349,14 +362,24 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
     func beginScan() {
         if supportsAccessorySetup { authorizeAccessory(); return }
         guard central.state == .poweredOn else { bluetoothStatus = "Accendi il Bluetooth"; return }
-        scanResults = []
+        if isConnected { bluetoothStatus = "Haylou RT2 pronto"; return }
+        central.stopScan()
+        let id = UUID()
+        scanID = id
+        scanResults = central.retrieveConnectedPeripherals(withServices: [CBUUID(string: WeatherCodec.serviceUUID)])
+            .filter { $0.identifier == savedID || Self.matchesRT2($0.name) }
         bluetoothStatus = "Ricerca Haylou RT2..."
         // Nessun filtro service: l'RT2 pubblicizza FEE7, ma espone 001FF dopo connessione.
         central.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
-            guard let self = self, self.central.isScanning else { return }
+            guard let self = self, self.scanID == id, self.central.isScanning else { return }
             self.central.stopScan()
-            self.bluetoothStatus = self.scanResults.isEmpty ? "RT2 non trovato; libera la connessione Haylou Fun" : "Seleziona Haylou RT2"
+            if self.isConnected { self.bluetoothStatus = "Haylou RT2 pronto"; return }
+            if self.activePeripheral?.state == .connecting {
+                self.bluetoothStatus = "RT2 in attesa di connessione. Puoi riprovare."
+            } else if !self.discovering {
+                self.bluetoothStatus = self.scanResults.isEmpty ? "Nessun RT2 visibile nella ricerca" : "Seleziona Haylou RT2"
+            }
         }
     }
     func connect(_ peripheral: CBPeripheral) {
@@ -375,12 +398,56 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
         recordEvent("BLE connection requested for authorized peripheral")
         central.connect(peripheral, options: [CBConnectPeripheralOptionNotifyOnDisconnectionKey: true])
     }
+    var savedID: UUID? {
+        UserDefaults.standard.string(forKey: "rt2-identifier").flatMap(UUID.init(uuidString:))
+    }
+
+    private static func matchesRT2(_ name: String?) -> Bool {
+        let label = (name ?? "").lowercased()
+        return label.contains("rt2") || label.contains("ls10") || label.contains("rt 2")
+    }
+
+    func retrySaved() {
+        guard let central, central.state == .poweredOn else {
+            bluetoothStatus = supportsAccessorySetup ? "Autorizza RT2 con iOS" : "Bluetooth non disponibile"
+            return
+        }
+        central.stopScan()
+        retryWork?.cancel(); retryWork = nil
+        if let device = activePeripheral, device.identifier == savedID, device.state == .connecting {
+            recordEvent("Manual retry of pending RT2 connection")
+            bluetoothStatus = "Riprovo la connessione RT2…"
+            central.cancelPeripheralConnection(device)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                guard let self, device.identifier == self.savedID, device.state == .disconnected else { return }
+                self.restoreKnownDevice()
+            }
+            return
+        }
+        if isConnected { bluetoothStatus = "Haylou RT2 pronto"; refreshNow(reason: "RT2 pronto"); return }
+        restoreKnownDevice()
+    }
+
     private func restoreKnownDevice() {
         guard central != nil, central.state == .poweredOn, let text = UserDefaults.standard.string(forKey: "rt2-identifier"),
               let uuid = UUID(uuidString: text), !isConnected else { return }
-        let matches = central.retrievePeripherals(withIdentifiers: [uuid])
-        guard let device = matches.first else { recordEvent("Saved RT2 not retrieved; user discovery required"); return }
-        if device.state == .connecting { recordEvent("BLE connection pending with iOS; no duplicate connect"); return }
+        let linked = central.retrieveConnectedPeripherals(withServices: [CBUUID(string: WeatherCodec.serviceUUID), CBUUID(string: "FEE7")])
+        let known = central.retrievePeripherals(withIdentifiers: [uuid])
+        guard let device = linked.first(where: { $0.identifier == uuid }) ?? known.first(where: { $0.identifier == uuid }) else {
+            bluetoothStatus = "RT2 salvato non disponibile. Cerca l’orologio."
+            recordEvent("Saved RT2 not retrieved")
+            retryConnection()
+            return
+        }
+        if device.state == .disconnecting { retryConnection(); return }
+        if device.state == .connecting {
+            activePeripheral = device
+            device.delegate = self
+            bluetoothStatus = "Connessione RT2 in attesa su iOS"
+            recordEvent("BLE connection pending with iOS")
+            return
+        }
+        if linked.contains(where: { $0.identifier == uuid }) { recordEvent("Saved RT2 found via system connection") }
         connect(device)
     }
     private func sendIfNew(_ reading: Reading) {
@@ -421,7 +488,7 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
         if central.state == .poweredOn {
             bluetoothStatus = "Bluetooth acceso"
             startLiveIfReady()
-            if automatic { restoreKnownDevice() }
+            if automatic || activePeripheral?.state == .connected { restoreKnownDevice() }
         } else {
             resetGATT()
             bluetoothStatus = "Bluetooth non disponibile (stato \(central.state.rawValue))"
@@ -435,7 +502,7 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
             device.delegate = self
             bluetoothStatus = "Connessione BLE recuperata dal sistema"
             if automatic, device.state == .disconnected { retryConnection(immediate: true) }
-            if device.state == .connected {
+            if central.state == .poweredOn, device.state == .connected {
                 discoverOnce(device)
             }
         }
@@ -443,13 +510,15 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
         let label = (peripheral.name ?? (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? "").lowercased()
-        guard label.contains("haylou") || label.contains("ls10") || label.contains("rt2") else { return }
+        guard peripheral.identifier == savedID || Self.matchesRT2(label) ||
+              Self.matchesRT2(advertisementData[CBAdvertisementDataLocalNameKey] as? String) else { return }
         if !scanResults.contains(where: { $0.identifier == peripheral.identifier }) {
             scanResults.append(peripheral)
         }
     }
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         guard peripheral.identifier.uuidString == UserDefaults.standard.string(forKey: "rt2-identifier") else { return }
+        central.stopScan()
         retryWork?.cancel(); retryWork = nil
         resetGATT()
         activePeripheral = peripheral

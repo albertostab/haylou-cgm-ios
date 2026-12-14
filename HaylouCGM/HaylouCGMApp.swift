@@ -106,6 +106,9 @@ struct BridgeView: View {
                             } else {
                                 Button("Cerca orologio") { bridge.beginScan() }.buttonStyle(.borderedProminent)
                             }
+                            if bridge.savedID != nil && !bridge.isConnected {
+                                Button("Riprova RT2 salvato") { bridge.retrySaved() }.buttonStyle(.bordered)
+                            }
                             ForEach(bridge.scanResults, id: \.identifier) { device in
                                 Button("Connetti: \(device.name ?? "Haylou")") { bridge.connect(device) }
                                     .buttonStyle(.bordered)
@@ -130,7 +133,7 @@ struct BridgeView: View {
                         }
                     }
                     Text(Trend.legend).font(.caption).foregroundStyle(.secondary)
-                    GroupBox("4 · Diagnostica · 0.5.0") {
+                    GroupBox("4 · Diagnostica · 0.5.1") {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Ultima scrittura richiesta: \(bridge.lastQueued.map { df.string(from: $0) } ?? "Mai")")
                             Text("Ultimo dato richiesto: \(bridge.lastQueuedReading > 0 ? df.string(from: Date(timeIntervalSince1970: Double(bridge.lastQueuedReading) / 1000)) : "Mai")")
