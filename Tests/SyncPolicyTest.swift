@@ -16,6 +16,17 @@ import Foundation
         precondition(SyncPolicy.retryDelay(0) == 2)
         precondition(SyncPolicy.retryDelay(3) == 16)
         precondition(SyncPolicy.retryDelay(100) == 300)
+        var delivery = WeatherDelivery()
+        delivery.requested(ms, at: now)
+        precondition(!delivery.retryDue(ms, at: now.addingTimeInterval(14)))
+        precondition(delivery.retryDue(ms, at: now.addingTimeInterval(15)))
+        precondition(!delivery.retryDue(ms - 1, at: now.addingTimeInterval(15)))
+        precondition(!delivery.retryDue(ms, at: now.addingTimeInterval(721)))
+        delivery.requested(ms, at: now.addingTimeInterval(15))
+        precondition(!delivery.retryDue(ms, at: now.addingTimeInterval(45)))
+        delivery.requested(ms+1, at: now)
+        delivery.response()
+        precondition(!delivery.retryDue(ms+1, at: now.addingTimeInterval(40)))
         print("PASS: stale/future protection, ordering, duplicate suppression, bounded backoff")
     }
 }

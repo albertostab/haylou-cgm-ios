@@ -18,6 +18,9 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
     @Published var lastQueued: Date?
     @Published var lastQueuedReading: Int64 = 0
     @Published var lastReply = "Nessuna risposta ricevuta"
+    @Published var weatherStatus = "Nessuna risposta meteo in questa sessione"
+    private var delivery = WeatherDelivery()
+    private var forceNextFresh = false
     @Published var diagnostic = "Avvia dall'iPhone con Bluetooth acceso"
     @Published var lastNightscoutCheck: Date?
     @Published var lastNightscoutSuccess: Date?
@@ -92,7 +95,7 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
         UserDefaults.standard.set(eventLog, forKey: "background-event-log")
     }
     var diagnosticExport: String {
-        "Haylou CGM v0.5.1 RT2; display never confirmed; age of last queued reading: \(lastQueuedReading > 0 ? String(Int(Date().timeIntervalSince1970 - Double(lastQueuedReading) / 1000)) : "unknown") seconds\n" + eventLog.reversed().joined(separator: "\n")
+        "Haylou CGM v0.5.2 RT2; display never confirmed; age of last queued reading: \(lastQueuedReading > 0 ? String(Int(Date().timeIntervalSince1970 - Double(lastQueuedReading) / 1000)) : "unknown") seconds\n" + eventLog.reversed().joined(separator: "\n")
     }
     private func endLease() {
         guard backgroundLease != .invalid else { return }
@@ -100,6 +103,7 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
     }
     func cancelRefresh(ifGeneration expected: UUID? = nil) {
         if let expected = expected, expected != requestGeneration { return }
+        forceNextFresh = false
         requestGeneration = UUID()
         requestTask?.cancel(); requestTask = nil; inFlight = false; requestStarted = nil
         let callbacks = requestCompletions; requestCompletions = []
@@ -108,6 +112,7 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
         recordEvent("BG task expired: network cancellation requested")
     }
     private func finishRefresh(_ success: Bool) {
+        forceNextFresh = false
         inFlight = false; requestStarted = nil; requestTask = nil
         let callbacks = requestCompletions; requestCompletions = []
         endLease()
@@ -202,7 +207,7 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
     func clearEventLog() {
         streamSummary = BLEStreamSummary()
         eventLog = []; UserDefaults.standard.removeObject(forKey: "background-event-log")
-        recordEvent("New physical test; v0.5.1; iOS \(UIDevice.current.systemVersion); background refresh=\(UIApplication.shared.backgroundRefreshStatus.rawValue); low power=\(ProcessInfo.processInfo.isLowPowerModeEnabled)")
+        recordEvent("New physical test; v0.5.2; iOS \(UIDevice.current.systemVersion); background refresh=\(UIApplication.shared.backgroundRefreshStatus.rawValue); low power=\(ProcessInfo.processInfo.isLowPowerModeEnabled)")
     }
     func saveSettings() {
         let normalized = nightscoutURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -349,7 +354,9 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
                     UserDefaults.standard.set(self.lastNightscoutSuccess, forKey: "last-nightscout-success")
                     self.recordEvent(fresh.fresh ? "Nightscout: risposta valida" : "Nightscout: risposta obsoleta, non inviata")
                     self.nightscoutStatus = fresh.fresh ? "Lettura ricevuta da Nightscout" : "Lettura vecchia: invio bloccato"
-                    if self.automatic { self.sendIfNew(fresh) }
+                    if self.automatic || self.forceNextFresh {
+                        self.sendIfNew(fresh, manual: self.forceNextFresh, checked: true)
+                    }
                     self.finishRefresh(true)
                 } catch {
                     self.nightscoutStatus = "Risposta Nightscout non decodificabile"
@@ -450,10 +457,30 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
         if linked.contains(where: { $0.identifier == uuid }) { recordEvent("Saved RT2 found via system connection") }
         connect(device)
     }
-    private func sendIfNew(_ reading: Reading) {
+    func verifyAndSend() {
+        guard isConnected else { retrySaved(); return }
+        guard !forceNextFresh else { return }
+        if let lastQueued, Date().timeIntervalSince(lastQueued) < 10 {
+            diagnostic = "Invio appena richiesto. Attendi 10 secondi prima di riprovare."
+            return
+        }
+        forceNextFresh = true
+        diagnostic = "Verifica Nightscout prima del reinvio…"
+        refreshNow(reason: "manual RT2 resend") { [weak self] ok in
+            self?.forceNextFresh = false
+            if !ok { self?.diagnostic = "Verifica fallita. Nessun reinvio." }
+        }
+    }
+
+    private func sendIfNew(_ reading: Reading, manual: Bool = false, checked: Bool = false) {
         guard reading.fresh else { diagnostic = "Dato vecchio: invio bloccato (il watch può mostrare un valore precedente)"; return }
         guard let approx = reading.approx else { diagnostic = "Fuori scala: invio bloccato (40–260 mg/dL)"; return }
-        guard SyncPolicy.shouldSend(timestamp: reading.timestampMS, previous: lastQueuedReading, now: Date()) else { return }
+        let retry = checked && delivery.retryDue(reading.timestampMS, at: Date())
+        let repeatLatest = reading.timestampMS == lastQueuedReading && (manual || retry)
+        guard repeatLatest || SyncPolicy.shouldSend(timestamp: reading.timestampMS, previous: lastQueuedReading, now: Date()) else {
+            if manual { diagnostic = "Nightscout ha restituito una lettura precedente. Reinvio bloccato." }
+            return
+        }
         guard isConnected, let peripheral = activePeripheral, let characteristic = writeCharacteristic else {
             diagnostic = "RT2 non connesso; nuova lettura non trasmessa"
             recordEvent("BLE deferred: disconnected; latest reading retained")
@@ -473,6 +500,9 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
             peripheral.writeValue(Data(bytes), for: characteristic, type: .withoutResponse)
             lastQueuedReading = reading.timestampMS
             let requested = Date()
+            delivery.requested(reading.timestampMS, at: requested)
+            weatherStatus = "Comando 26 inviato all’API. In attesa di risposta RT2."
+            if repeatLatest { recordEvent(manual ? "RT2 manual resend" : "RT2 single retry after missing reply") }
             lastQueued = requested
             if liveEnabled { live.sent(at: requested, reading: reading.date) }
             UserDefaults.standard.set(Int(reading.timestampMS), forKey: "last-queued-ms")
@@ -628,6 +658,18 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
             var stream = eventStreams[key] ?? WatchEventStream()
             events = stream.receive(Array(data), now: now)
             eventStreams[key] = stream
+        }
+        if characteristic.uuid == CBUUID(string: WeatherCodec.notifyUUID) ||
+            characteristic.uuid == CBUUID(string: WeatherCodec.indicateUUID) {
+            for event in events {
+                if case .weatherResponse = event {
+                    delivery.response()
+                    weatherStatus = "\(event.label) · display da verificare"
+                    recordEvent("\(event.label), display NOT confirmed")
+                } else if event == .malformed {
+                    recordEvent("RT2 frame non valido su \(uuid)")
+                }
+            }
         }
         let count = streamSummary.observe(key: key, state: state.rawValue, now: now)
         if count != nil || events.contains(.findPhoneStart) || events.contains(.findPhoneStop) {

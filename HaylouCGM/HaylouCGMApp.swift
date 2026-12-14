@@ -99,7 +99,11 @@ struct BridgeView: View {
                     GroupBox("2 · Bluetooth Haylou RT2") {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(bridge.bluetoothStatus).font(.subheadline).bold()
-                            if #available(iOS 18.0, *), bridge.supportsAccessorySetup {
+                            if bridge.isConnected {
+                                Button("Verifica e reinvia al RT2") { bridge.verifyAndSend() }
+                                    .buttonStyle(.borderedProminent)
+                                Text(bridge.weatherStatus).font(.caption)
+                            } else if #available(iOS 18.0, *), bridge.supportsAccessorySetup {
                                 Button("Autorizza RT2 con iOS") { bridge.authorizeAccessory() }
                                     .buttonStyle(.bordered)
                                 Text("Seleziona il tuo RT2 nel pannello iOS. Mantieni l’abbinamento esistente.").font(.caption)
@@ -109,7 +113,7 @@ struct BridgeView: View {
                             if bridge.savedID != nil && !bridge.isConnected {
                                 Button("Riprova RT2 salvato") { bridge.retrySaved() }.buttonStyle(.bordered)
                             }
-                            ForEach(bridge.scanResults, id: \.identifier) { device in
+                            ForEach(bridge.isConnected ? [] : bridge.scanResults, id: \.identifier) { device in
                                 Button("Connetti: \(device.name ?? "Haylou")") { bridge.connect(device) }
                                     .buttonStyle(.bordered)
                             }
@@ -133,10 +137,11 @@ struct BridgeView: View {
                         }
                     }
                     Text(Trend.legend).font(.caption).foregroundStyle(.secondary)
-                    GroupBox("4 · Diagnostica · 0.5.1") {
+                    GroupBox("4 · Diagnostica · 0.5.2") {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Ultima scrittura richiesta: \(bridge.lastQueued.map { df.string(from: $0) } ?? "Mai")")
                             Text("Ultimo dato richiesto: \(bridge.lastQueuedReading > 0 ? df.string(from: Date(timeIntervalSince1970: Double(bridge.lastQueuedReading) / 1000)) : "Mai")")
+                            Text(bridge.weatherStatus)
                             Text("Ricezione BLE: \(bridge.lastReply)")
                             Text("Ultimo controllo Nightscout: \(bridge.lastNightscoutCheck.map { df.string(from: $0) } ?? "Mai")")
                             Text("Ultima risposta Nightscout: \(bridge.lastNightscoutSuccess.map { df.string(from: $0) } ?? "Mai")")
