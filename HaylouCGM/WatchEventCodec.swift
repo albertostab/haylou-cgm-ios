@@ -80,8 +80,9 @@ enum WatchEventCodec {
             }
             if message.last(where: { $0.number == 1 && $0.integer != nil })?.integer == 26 {
                 if frame[2] == 5, message.last(where: { $0.number == 2 })?.integer == 1 {
-                    let bytes = message.last(where: { $0.number == 48 })?.bytes ?? []
-                    let status = try fields(bytes).last(where: { $0.number == 1 })?.integer
+                    let bytes: [UInt8] = message.last(where: { $0.number == 48 }).flatMap { $0.bytes } ?? []
+                    let nested = try fields(bytes)
+                    let status: UInt64? = nested.last(where: { $0.number == 1 }).flatMap { $0.integer }
                     return .weatherResponse(status: status)
                 }
                 return .weatherAck
