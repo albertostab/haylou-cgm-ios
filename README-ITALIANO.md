@@ -37,7 +37,7 @@
 
 - Il display dell'RT2 usa **°F al posto di mg/dL**. Può rappresentare solo circa 40–260 mg/dL e approssima/salta alcuni numeri. Non usare la lettura per insulina o per gestire ipo: affidati al Libre.
 - Se l'app è sospesa, non può garantire l'eliminazione del numero precedente dal quadrante. Considera il dato sul watch **potenzialmente obsoleto in ogni momento**.
-- `BGAppRefreshTask` usa un periodo minimo suggerito di 15 minuti, ma **iOS decide se/quando** eseguire; non si deve promettere una sincronizzazione periodica continua. `bluetooth-central` può risvegliare l'app per **eventi** BLE, non per nuove glicemie Nightscout a intervalli fissati.
+- `BGAppRefreshTask` chiede di essere eseguito non prima di 60 secondi, ma **iOS decide se/quando** eseguire; non si deve promettere una sincronizzazione periodica continua. `bluetooth-central` può risvegliare l'app per **eventi** BLE, non per nuove glicemie Nightscout a intervalli fissati.
 - L'API Nightscout è HTTPS e il token è nell'URL della sola richiesta verso il tuo server. Evita di copiare URL autenticati o log con segreti.
 
 ## Struttura
@@ -50,3 +50,6 @@
 - `project.yml`: progetto XcodeGen.
 - `.github/workflows/build-ios.yml`: build macOS gratuita, IPA unsigned.
 - `Tests/CodecSelfTest.swift`: test regressione contro frame realmente visualizzato.
+
+
+La build 0.4.2 invia le letture Nightscout al campo meteo dell’RT2 senza la Live Activity. Usa la stessa configurazione Nightscout e la stessa associazione BLE se iOS conserva i dati dell’app durante l’installazione. Il timer da 60 secondi gira in primo piano. A schermo bloccato l’app usa i BGAppRefreshTask concessi da iOS e gli eventi Core Bluetooth, incluso «Trova telefono» come richiesta manuale dal polso. Per verificare l’automatismo lascia l’iPhone bloccato per 30 minuti e confronta almeno tre nuove letture Nightscout con il valore visto sul RT2 prima di riaprire l’app.

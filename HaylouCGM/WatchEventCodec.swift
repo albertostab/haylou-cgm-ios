@@ -4,11 +4,13 @@ import Foundation
 /// external APK-analysis report; no captured device vector has validated it yet.
 enum WatchEvent: Equatable {
     case findPhoneStart, findPhoneStop, weatherAck, other, malformed
+    case weatherResponse(status: UInt64?)
     var label: String {
         switch self {
         case .findPhoneStart: return "findPhoneStart (reported schema; confirm on device)"
         case .findPhoneStop: return "findPhoneStop (reported schema; confirm on device)"
-        case .weatherAck: return "weatherAck command 26"
+        case .weatherAck: return "weather command echo"
+        case .weatherResponse(let code): return "RT2 risposta 26, campo 48.1=\(code.map { String($0) } ?? "?")"
         case .other: return "other/unclassified"
         case .malformed: return "malformed"
         }
@@ -59,7 +61,14 @@ enum WatchEventCodec {
         return result
     }
     static func classify(frame: [UInt8]) -> WatchEvent {
-        guard WeatherCodec.validate(frame) else { return .malformed }
+        guard frame.count >= 9 else { return .malformed }
+        if frame[2] == 5 {
+            guard frame[0] == 0x7e, frame[1] == 0x6d,
+                  Int(frame[3]) + 256 * Int(frame[4]) == frame.count - 9,
+                  Int(frame[7]) + 256 * Int(frame[8]) == frame.prefix(7).reduce(0, { $0 + Int($1) }),
+                  WeatherCodec.crc16Xmodem(Array(frame.dropFirst(9))) == (UInt16(frame[5]) | (UInt16(frame[6]) << 8))
+            else { return .malformed }
+        } else if !WeatherCodec.validate(frame) { return .malformed }
         do {
             let message = try fields(Array(frame.dropFirst(9)))
             if let find = message.last(where: { $0.number == 36 && $0.bytes != nil })?.bytes {
@@ -70,6 +79,12 @@ enum WatchEventCodec {
                 return status == 0 ? .findPhoneStart : .findPhoneStop
             }
             if message.last(where: { $0.number == 1 && $0.integer != nil })?.integer == 26 {
+                if frame[2] == 5, message.last(where: { $0.number == 2 })?.integer == 1 {
+                    let bytes: [UInt8] = message.last(where: { $0.number == 48 }).flatMap { $0.bytes } ?? []
+                    let nested = try fields(bytes)
+                    let status: UInt64? = nested.last(where: { $0.number == 1 }).flatMap { $0.integer }
+                    return .weatherResponse(status: status)
+                }
                 return .weatherAck
             }
             return .other
@@ -98,7 +113,7 @@ struct WatchEventStream {
                 else { buffer = []; return events + [.other] }
             }
             guard buffer.count >= 3 else { break }
-            guard Array(buffer.prefix(3)) == [0x7e, 0x6d, 0x03] else {
+            guard buffer[1] == 0x6d, buffer[2] == 3 || buffer[2] == 5 else {
                 buffer.removeFirst(); events.append(.other); continue
             }
             guard buffer.count >= 9 else { break }

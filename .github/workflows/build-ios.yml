@@ -1,7 +1,7 @@
 name: Compila Haylou CGM IPA (senza Mac personale)
 on:
   push:
-    branches: [main]
+    branches: [main, haylou-rt2-sync]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -33,7 +33,7 @@ jobs:
           /tmp/sync-test
           swiftc Shared/GlucosePoint.swift Shared/HistoryWindow.swift Tests/HistoryWindowTest.swift -o /tmp/history-test
           /tmp/history-test
-          swiftc Shared/GlucosePoint.swift HaylouCGM/RefreshPolicy.swift Tests/RefreshPolicyTest.swift -o /tmp/refresh-test
+          swiftc HaylouCGM/RefreshPolicy.swift Tests/RefreshPolicyTest.swift -o /tmp/refresh-test
           /tmp/refresh-test
           xcrun swiftc -frontend -parse HaylouCGM/*.swift Shared/*.swift
           xcrun swiftc -frontend -parse HaylouLiveActivity/*.swift Shared/*.swift

@@ -1,15 +1,10 @@
 import ActivityKit
 import Foundation
+
+// No glucose values, identifiers or credentials on the Lock Screen.
 struct BridgeActivityAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
-        var packedHistory: [Int]?
-        var historyAnchor: Date?
-        var selectedHours: Int?
-        var direction: String?
-        var glucose: Int?
-        var readingDate: Date?
-        var writeDate: Date?
-        var status: String
+        let requestedAt: Date?
     }
-    var sessionName: String
+    let startedAt: Date
 }
