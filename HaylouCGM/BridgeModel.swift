@@ -40,6 +40,22 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
         let direction: String?
         let type: String?
     }
+    private let live = LiveSession()
+    @Published private(set) var liveEnabled = UserDefaults.standard.object(forKey: "rt2-live") as? Bool ?? true
+    private var streamSummary = BLEStreamSummary()
+    private var lastTimer: Date?
+
+    func setLiveEnabled(_ enabled: Bool) {
+        liveEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "rt2-live")
+        if enabled { startLiveIfReady() } else { live.stop() }
+    }
+
+    private func startLiveIfReady() {
+        guard automatic, liveEnabled, central != nil, appInForeground else { return }
+        live.start(log: recordEvent)
+    }
+
     private var accessoryCoordinator: AnyObject?
     private var eventStreams: [String: WatchEventStream] = [:]
     private var lastFindPhoneCheck: Date?
@@ -74,7 +90,7 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
         UserDefaults.standard.set(eventLog, forKey: "background-event-log")
     }
     var diagnosticExport: String {
-        "Haylou CGM v0.4.2 RT2; display never confirmed; age of last queued reading: \(lastQueuedReading > 0 ? String(Int(Date().timeIntervalSince1970 - Double(lastQueuedReading) / 1000)) : "unknown") seconds\n" + eventLog.reversed().joined(separator: "\n")
+        "Haylou CGM v0.5.0 RT2; display never confirmed; age of last queued reading: \(lastQueuedReading > 0 ? String(Int(Date().timeIntervalSince1970 - Double(lastQueuedReading) / 1000)) : "unknown") seconds\n" + eventLog.reversed().joined(separator: "\n")
     }
     private func endLease() {
         guard backgroundLease != .invalid else { return }
@@ -151,10 +167,12 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
             })
         }
         if !supportsAccessorySetup { initializeCentralIfNeeded() }
+        else { bluetoothStatus = "Autorizza RT2 con iOS per iniziare" }
         restartTimerIfNeeded()
     }
     var supportsAccessorySetup: Bool {
-        Bundle.main.object(forInfoDictionaryKey: "NSAccessorySetupKitSupports") != nil
+        guard #available(iOS 18.0, *) else { return false }
+        return Bundle.main.object(forInfoDictionaryKey: "NSAccessorySetupKitSupports") != nil
     }
     private func initializeCentralIfNeeded() {
         guard central == nil else { return }
@@ -169,8 +187,9 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
         }
     }
     func clearEventLog() {
+        streamSummary = BLEStreamSummary()
         eventLog = []; UserDefaults.standard.removeObject(forKey: "background-event-log")
-        recordEvent("New physical test; v0.4.2; iOS \(UIDevice.current.systemVersion); background refresh=\(UIApplication.shared.backgroundRefreshStatus.rawValue); low power=\(ProcessInfo.processInfo.isLowPowerModeEnabled)")
+        recordEvent("New physical test; v0.5.0; iOS \(UIDevice.current.systemVersion); background refresh=\(UIApplication.shared.backgroundRefreshStatus.rawValue); low power=\(ProcessInfo.processInfo.isLowPowerModeEnabled)")
     }
     func saveSettings() {
         let normalized = nightscoutURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -195,10 +214,12 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
         if enabled {
             diagnostic = "Sessione abilitata; iOS può sospendere il polling a schermo bloccato"
             recordEvent("Invio automatico attivato")
+            startLiveIfReady()
             restoreKnownDevice()
             refreshNow(reason: "automatic enabled")
             AppDelegate.scheduleBackgroundRefresh()
         } else {
+            live.stop()
             cancelRefresh()
             retryWork?.cancel(); retryWork = nil
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshID)
@@ -209,10 +230,19 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
     private func restartTimerIfNeeded() {
         timer?.invalidate()
         timer = nil
-        guard automatic, appInForeground else { return }
+        guard automatic else { return }
         let newTimer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
-            guard let self = self, self.appInForeground else { return }
-            self.refreshNow(reason: "foreground timer")
+            // This timer only runs when iOS already grants execution.
+            guard let self = self, self.automatic else { return }
+            let now = Date()
+            let active = UIApplication.shared.applicationState == .active
+            guard active || (self.liveEnabled && self.live.running) else { return }
+            let gap = self.lastTimer.map { Int(now.timeIntervalSince($0)) } ?? 0
+            self.lastTimer = now
+            self.recordEvent("Timer gap=\(gap)s foreground=\(active)")
+            guard active || RefreshPolicy.bleCheckDue(lastSuccess: self.lastNightscoutSuccess,
+                                            lastAttempt: self.lastNightscoutCheck, now: now) else { return }
+            self.refreshNow(reason: active ? "foreground timer" : "timer during granted runtime")
         }
         RunLoop.main.add(newTimer, forMode: .common)
         timer = newTimer
@@ -224,10 +254,11 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
         if foreground {
             diagnostic = "In primo piano: controllo immediato Nightscout"
             recordEvent("App in primo piano")
+            startLiveIfReady()
             if automatic { refreshNow(reason: "foreground") }
         } else {
             diagnostic = "In background: aggiornamenti solo se iOS concede esecuzione"
-            recordEvent("App in background o schermo bloccato")
+            recordEvent("App inattiva/background, Live Activity=\(live.running)")
             if automatic { AppDelegate.scheduleBackgroundRefresh() }
         }
     }
@@ -242,6 +273,8 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
             requestCompletions.append(completion)
             recordEvent("Nightscout trigger joined active request: \(reason)"); return
         }
+        let gap = lastNightscoutCheck.map { Int(Date().timeIntervalSince($0)) } ?? 0
+        recordEvent("Nightscout intervallo=\(gap)s")
         lastNightscoutCheck = Date()
         UserDefaults.standard.set(lastNightscoutCheck, forKey: "last-nightscout-check")
         recordEvent("Nightscout: controllo (\(reason))")
@@ -328,11 +361,13 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
     }
     func connect(_ peripheral: CBPeripheral) {
         central.stopScan()
+        if activePeripheral?.identifier != peripheral.identifier { resetGATT() }
         activePeripheral = peripheral
         peripheral.delegate = self
         UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: "rt2-identifier")
         bluetoothStatus = "Connessione a \(peripheral.name ?? "RT2")..."
         guard peripheral.state != .connecting else { return }
+        if isConnected, readyHandled { bluetoothStatus = "Haylou RT2 pronto"; return }
         if peripheral.state == .connected {
             discoverOnce(peripheral); return
         }
@@ -370,11 +405,13 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
             }
             peripheral.writeValue(Data(bytes), for: characteristic, type: .withoutResponse)
             lastQueuedReading = reading.timestampMS
-            lastQueued = Date()
+            let requested = Date()
+            lastQueued = requested
+            if liveEnabled { live.sent(at: requested, reading: reading.date) }
             UserDefaults.standard.set(Int(reading.timestampMS), forKey: "last-queued-ms")
             UserDefaults.standard.set(lastQueued, forKey: "last-queued-at")
             diagnostic = "Scrittura BLE richiesta: \(reading.value) mg/dL → \(approx.shownFahrenheit) °F (±\(approx.difference)). Ricezione non confermata."
-            recordEvent("BLE: API write requested; CGM timestamp=\(reading.timestampMS); age=\(Int(reading.ageSeconds))s; display NOT confirmed")
+            recordEvent("BLE: API write requested state=\(UIApplication.shared.applicationState.rawValue); CGM timestamp=\(reading.timestampMS); age=\(Int(reading.ageSeconds))s; display NOT confirmed")
         } catch {
             diagnostic = "Errore encoder: \((error as NSError).code)"
         }
@@ -383,6 +420,7 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         if central.state == .poweredOn {
             bluetoothStatus = "Bluetooth acceso"
+            startLiveIfReady()
             if automatic { restoreKnownDevice() }
         } else {
             resetGATT()
@@ -411,6 +449,7 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
         }
     }
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard peripheral.identifier.uuidString == UserDefaults.standard.string(forKey: "rt2-identifier") else { return }
         retryWork?.cancel(); retryWork = nil
         resetGATT()
         activePeripheral = peripheral
@@ -508,22 +547,29 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
             recordEvent("BLE: evento non leggibile")
             return
         }
-        lastReply = data.prefix(32).map { String(format: "%02x", $0) }.joined(separator: " ")
-        lastBLEEvent = Date()
-        lastBLEEventKind = characteristic.uuid.uuidString
-        UserDefaults.standard.set(lastBLEEvent, forKey: "last-ble-event")
-        recordEvent("BLE callback in \(UIApplication.shared.applicationState == .active ? "foreground" : "background/inactive"); not a proven suspension wake")
-        recordEvent("BLE: notifica da \(characteristic.uuid.uuidString), \(data.count) byte")
-        // Soltanto notifiche spontanee dal watch possono risvegliare un central sospeso.
-        // Senza eventi l'iPhone non garantisce polling periodico; non forzare timer falsi.
-        let secondsSinceWrite = lastQueued.map { Int(Date().timeIntervalSince($0)) } ?? -1
-        recordEvent("BLE received hex=\(lastReply); seconds since weather write=\(secondsSinceWrite); event meaning unclassified")
         let now = Date()
-        let key = "\(characteristic.service?.uuid.uuidString ?? "")/\(characteristic.uuid.uuidString)"
-        var stream = eventStreams[key] ?? WatchEventStream()
-        let events = stream.receive(Array(data), now: now)
-        eventStreams[key] = stream
-        for event in events { recordEvent("BLE classification: \(event.label)") }
+        let uuid = characteristic.uuid.uuidString
+        let key = "\(characteristic.service?.uuid.uuidString ?? "")/\(uuid)"
+        let state = UIApplication.shared.applicationState
+        let events: [WatchEvent]
+        // FFE1 is an opaque stream, not a weather frame or proof of display.
+        if RefreshPolicy.isSensorStream(uuid: uuid, bytes: data.count) {
+            events = [.other]
+        } else {
+            var stream = eventStreams[key] ?? WatchEventStream()
+            events = stream.receive(Array(data), now: now)
+            eventStreams[key] = stream
+        }
+        let count = streamSummary.observe(key: key, state: state.rawValue, now: now)
+        if count != nil || events.contains(.findPhoneStart) || events.contains(.findPhoneStop) {
+            lastReply = "\(uuid) · \(data.count) byte"
+            lastBLEEventKind = uuid
+            UserDefaults.standard.set(now, forKey: "last-ble-event")
+            let kind = events.map(\.label).joined(separator: ",")
+            recordEvent("BLE \(uuid) state=\(state.rawValue) packets=\(count ?? 1) bytes=\(data.count) \(kind)")
+        }
+        lastBLEEvent = now
+        let secondsSinceWrite = lastQueued.map { Int(now.timeIntervalSince($0)) } ?? -1
         guard automatic else { return }
         let findPhone = events.contains(.findPhoneStart)
         if findPhone {
@@ -534,10 +580,10 @@ final class BridgeModel: NSObject, ObservableObject, CBCentralManagerDelegate, C
             guard events.contains(.other), secondsSinceWrite < 0 || secondsSinceWrite >= 5,
                   RefreshPolicy.bleCheckDue(lastSuccess: lastNightscoutSuccess, lastAttempt: lastNightscoutCheck, now: now) else { return }
         }
-        if UIApplication.shared.applicationState != .active { backgroundBLEWakeCount += 1 }
+        if state == .background { backgroundBLEWakeCount += 1 }
         UserDefaults.standard.set(backgroundBLEWakeCount, forKey: "background-ble-wake-count")
         recordEvent(findPhone ? "Find Phone start: explicit wrist refresh requested" : "Unclassified BLE event: throttled refresh; not proof of spontaneous wake")
-        refreshNow(reason: findPhone ? "findPhoneStart" : "unclassified BLE event")
+        refreshNow(reason: findPhone ? "findPhoneStart" : "BLE \(uuid) state=\(state.rawValue)")
     }
     func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
         guard peripheral.identifier == activePeripheral?.identifier else { return }

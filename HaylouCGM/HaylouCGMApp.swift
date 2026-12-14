@@ -99,12 +99,12 @@ struct BridgeView: View {
                     GroupBox("2 · Bluetooth Haylou RT2") {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(bridge.bluetoothStatus).font(.subheadline).bold()
-                            Button("Cerca orologio") { bridge.beginScan() }
-                                .buttonStyle(.borderedProminent)
                             if #available(iOS 18.0, *), bridge.supportsAccessorySetup {
                                 Button("Autorizza RT2 con iOS") { bridge.authorizeAccessory() }
                                     .buttonStyle(.bordered)
-                                Text("Seleziona il tuo RT2 nel pannello iOS. Non serve cancellare l'abbinamento; se non viene trovato reinstalla la versione standard.").font(.caption)
+                                Text("Seleziona il tuo RT2 nel pannello iOS. Mantieni l’abbinamento esistente.").font(.caption)
+                            } else {
+                                Button("Cerca orologio") { bridge.beginScan() }.buttonStyle(.borderedProminent)
                             }
                             ForEach(bridge.scanResults, id: \.identifier) { device in
                                 Button("Connetti: \(device.name ?? "Haylou")") { bridge.connect(device) }
@@ -119,6 +119,10 @@ struct BridgeView: View {
                             Toggle("Invia automaticamente nuove letture", isOn: Binding(
                                 get: { bridge.automatic }, set: { bridge.setAutomatic($0) }
                             ))
+                            Toggle("Live Activity RT2", isOn: Binding(
+                                get: { bridge.liveEnabled }, set: { bridge.setLiveEnabled($0) }
+                            ))
+                            Text("Con invio automatico attivo mostra solo l’ora della richiesta BLE. Può favorire il Bluetooth in background.").font(.caption)
                             Text("Polling 60 secondi quando l'app è attiva. In background, iOS decide quando eseguire controlli: nessuna frequenza garantita.")
                                 .font(.caption).foregroundStyle(.secondary)
                             Text("Il valore sull'orologio è in °F e NON rappresenta una glicemia medica affidabile. Può rimanere vecchio quando l'app è sospesa. Per le decisioni usa il sensore e i suoi allarmi.")
@@ -126,7 +130,7 @@ struct BridgeView: View {
                         }
                     }
                     Text(Trend.legend).font(.caption).foregroundStyle(.secondary)
-                    GroupBox("4 · Diagnostica") {
+                    GroupBox("4 · Diagnostica · 0.5.0") {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Ultima scrittura richiesta: \(bridge.lastQueued.map { df.string(from: $0) } ?? "Mai")")
                             Text("Ultimo dato richiesto: \(bridge.lastQueuedReading > 0 ? df.string(from: Date(timeIntervalSince1970: Double(bridge.lastQueuedReading) / 1000)) : "Mai")")
@@ -134,7 +138,7 @@ struct BridgeView: View {
                             Text("Ultimo controllo Nightscout: \(bridge.lastNightscoutCheck.map { df.string(from: $0) } ?? "Mai")")
                             Text("Ultima risposta Nightscout: \(bridge.lastNightscoutSuccess.map { df.string(from: $0) } ?? "Mai")")
                             Text("Ultima notifica dal watch: \(bridge.lastBLEEvent.map { df.string(from: $0) } ?? "Mai")")
-                            Text("Notifiche BLE background che hanno attivato un controllo: \(bridge.backgroundBLEWakeCount)")
+                            Text("Controlli da BLE in background (totale storico): \(bridge.backgroundBLEWakeCount)")
                             Button("Inizia nuovo registro di prova") { bridge.clearEventLog() }.buttonStyle(.bordered)
                             Text(bridge.diagnostic)
                             Text("Write Without Response: richiesta di invio ≠ aggiornamento confermato del display.")

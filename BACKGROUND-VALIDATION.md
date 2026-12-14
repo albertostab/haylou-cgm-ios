@@ -1,3 +1,12 @@
+## RT2 0.5.0
+
+Usare la variante accessory-setup per il pannello Apple oppure standard per la scansione classica. Conservare l’estensione Live Activity durante la firma. Verificare che il server Nightscout salvato sia quello in uso su Northflank. Nessun token deve essere incluso nei report.
+
+1. Autorizzare il proprio RT2 e verificare una lettura recente e il meteo sul display. La Live Activity riporta solo l’ora di richiesta BLE. L’icona può apparire sulla Dynamic Island.
+2. Annotare l’ora e bloccare l’iPhone per 30 minuti. Lasciare l’app in background senza aprirla né usare Trova telefono. Annotare i cambiamenti del meteo e gli orari delle corrispondenti nuove letture Nightscout da un altro dispositivo.
+3. Esportare il registro. Confrontare i controlli, i timestamp CGM e le richieste BLE con almeno tre cambiamenti osservati sul quadrante prima di riaprire l’app. Lo stato 2 indica background, 1 inattiva e 0 attiva. Le notifiche FFE1 sono riassunte ogni minuto e ai cambi di stato. Nessun callback dimostra da solo un risveglio da sospensione o la visualizzazione del dato.
+4. Per isolare l’effetto della Live Activity ripetere a condizioni simili disattivando solo Live Activity RT2. Il timer può essere sospeso. I controlli da BLE continuano anche senza Live Activity. Il watch può conservare un dato obsoleto.
+
 # Background synchronization: implementation and validation
 
 Based on main a50d767 (v0.2). No v0.2.1 branch exists on origin; the available Desktop archive is the original project. Existing v0.2 behavior is preserved and extended; WeatherCodec.swift is byte-for-byte unchanged.
