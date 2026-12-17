@@ -101,6 +101,38 @@ checks = r'''
   while link.busy { await Task.yield() }
   precondition(!link.fault && GlookoService.bol.count==3)
   link.disconnect()
+  await link.login("","","")
+  link.activate()
+  let old=h.addingTimeInterval(-12*86400)
+  var review=TrioGlookoLink.History()
+  review.from=old
+  review.until=h
+  func historic(_ index:Int, _ amount:Double=0.1)->TrioGlookoLink.Record {
+   let date=old.addingTimeInterval(Double(index)*60)
+   let raw="bolus 0.1 "+ISO8601DateFormatter().string(from:date)
+   let id=raw.utf8.map{String(format:"%02x",$0)}.joined()
+   return TrioGlookoLink.Record(podID:id,date:date,end:date,amount:amount,automatic:index%2==0,bolus:true,until:h)!
+  }
+  for i in 0..<607 { review.add(historic(i)) }
+  review.add(historic(0))
+  precondition(review.micro==304 && review.boluses==303 && review.items.count==607)
+  precondition(TrioGlookoLink.Record(podID:"external",date:old,end:old,amount:1,automatic:false,bolus:true,until:h)==nil)
+  var bad=review
+  bad.add(historic(0,0.05))
+  link.submitReviewed(bad)
+  precondition(bad.conflicts && GlookoService.bol.count==3)
+  link.submitReviewed(review)
+  while link.busy { await Task.yield() }
+  precondition(GlookoService.bol.count==610)
+  link.submitReviewed(review)
+  while link.busy { await Task.yield() }
+  precondition(GlookoService.bol.count==610)
+  link.testStart(h)
+  link.observe(events([dose("after",0.15)]))
+  while link.busy { await Task.yield() }
+  precondition(GlookoService.bol.count==611)
+  link.disconnect()
+  print("PASS: 607 synthetic historical boluses including SMB, rejected conflicts, replay and subsequent live event")
   print("PASS: re-keyed bolus blocked, equal doses at distinct times preserved")
   print("PASS: disabled, activation cutoff, mutable, manual, absent ID, absent units, NaN, zero, future, gap, deduplication, finalized units, hourly coverage, conflict")
  }
@@ -114,5 +146,5 @@ stub+='\n'+(kit/'Data/Classic/GlookoClassicDTO.swift').read_text()+'\n'
 with tempfile.TemporaryDirectory() as work:
     src=Path(work)/'Tests.swift'
     src.write_text(stub+head+checks,encoding='utf8')
-    sp.run(['swiftc','-parse-as-library','-swift-version','5',str(src),'-o','check'],cwd=work,check=True)
+    sp.run(['swiftc','-D','OFFLINE_TEST','-parse-as-library','-swift-version','5',str(src),'-o','check'],cwd=work,check=True)
     sp.run(['./check'],cwd=work,timeout=20,check=True)
