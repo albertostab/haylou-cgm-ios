@@ -62,7 +62,7 @@ ref='   <FileRef\n      location = "group:TidepoolService/TidepoolService.xcodep
 replace('Trio.xcworkspace/contents.xcworkspacedata',ref,ref+'\n'+ref.replace('TidepoolService','GlookoServiceKit'))
 # Observer runs only after successful storage and pump callback. No new pump commands.
 dev='Trio/Sources/APS/DeviceDataManager.swift'
-replace(dev,'        _: PumpManager,\n        hasNewPumpEvents events:', '        sourceManager: PumpManager,\n        hasNewPumpEvents events:')
+replace(dev,'        _: PumpManager,\n        hasNewPumpEvents events:', '        _ sourceManager: PumpManager,\n        hasNewPumpEvents events:')
 replace(dev,'        pumpEventsTask = Task { [previousBatch = pumpEventsTask] in',
         '        let isPodSource = sourceManager is OmniPumpManager\n        pumpEventsTask = Task { [previousBatch = pumpEventsTask] in')
 replace(dev,'                lastEventDate = events.last?.date\n                completion(nil)',
