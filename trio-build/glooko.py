@@ -28,6 +28,13 @@ def replace(f,old,new):
     s=p.read_text(encoding='utf8')
     verify(s.count(old),1)
     put(p,s.replace(old,new))
+# Use public HealthKit units without depending on newer LoopKit extension visibility.
+for name in ['Data/Classic/GlookoClassicBackend', 'Data/XT/GlookoXTBackend', 'Domain/CSV/GlookoLibreViewCSV', 'Domain/IBF/GlookoIBFGenerator']:
+    f='GlookoServiceKit/GlookoServiceKit/'+name+'.swift'
+    if '/IBF/' not in name:
+        replace(f,'doubleValue(for: .milligramsPerDeciliter)','doubleValue(for: HKUnit(from: "mg/dL"))')
+    if '/CSV/' not in name:
+        replace(f,'doubleValue(for: .gram)','doubleValue(for: HKUnit.gram())')
 # Adapt only the service's LoopKit interface. Keep corrected Classic encoding and date handling.
 compat='94547d366455fa22e4d30de631fd51e4dc7ba4d6'
 for name in ['GlookoService','GlookoService+Auth','GlookoService+Alerts']:
