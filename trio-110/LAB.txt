@@ -1,0 +1,16 @@
+Trio 1.1.0 con Glooko Classic Europa | prototipo per prove isolate
+
+Questo codice modifica la copia di Trio indicata nei metadati. Non è una release ufficiale. Non sostituire l'app in terapia con la build sperimentale e non usarla per l'erogazione. Non ci sono prove su dispositivo reale o di compatibilità con il portale del centro.
+
+Ambito
+In Servizi, Glooko · Test offre accesso Classic EU tramite GlookoServiceKit. La sessione usa il portachiavi e l'invio richiede un'attivazione esplicita distinta dal login. Verificare le condizioni di Glooko prima di ogni prova. La connessione non è ufficiale. L'integrazione non attiva SmartAdjust e non riceve comandi da Glooko.
+
+Dati
+Solo gli eventi Omnipod finalizzati dal driver con deliveredUnits, identificativo e orari validi possono essere trasmessi. Non sono misurazioni indipendenti. Nessuna importazione retroattiva. L'interfaccia Classic può raggruppare i microboli con gli altri boli. La parte basale è incompleta per costruzione. Solo intervalli consecutivi con estremi esattamente coincidenti con un'ora intera UTC vengono aggregati, dopo almeno 15 minuti dalla chiusura dell'ora. Le ore mancanti non significano insulina zero. Non usare il riepilogo per decisioni terapeutiche.
+
+Coda e limiti
+Il servizio riprova dopo un errore al primo evento ricevuto trascorsi 15 minuti. Occorre che Trio riceva eventi e iOS gli conceda tempo di esecuzione. Disconnettere rimuove le credenziali del servizio e richiede di cancellare la coda locale. I dati già ricevuti da Glooko restano sul server. L'accettazione HTTP non prova la visualizzazione del report lato centro. Per le prove servono un account di test separato e il confronto tra cronologia, report e vista ProConnect, inclusi orario locale, duplicati e tipologia.
+
+Sorgenti e test
+Modifica del 20 dicembre 2026 per la release v1.1.0 di Trio. Mantiene il servizio sperimentale per i nuovi eventi. Nessun recupero storico. L'account e l'eventuale attivazione precedente possono persistere. Verificare lo stato prima di usare la nuova build. Sorgenti e licenza di Trio in https://github.com/nightscout/Trio/tree/3491b2b12894cabc5701f9b036be00e25c685485
+Le modifiche riproducibili sono indicate in provenance.json nel campo overlay_source. GlookoServiceKit versione 076d8f3 usa l’interfaccia asincrona nativa. Un rifiuto parziale viene trattato come errore. Controlli automatici con dati sintetici e trasporto simulato. Nessuna garanzia di continuità con dispositivi reali o di ricezione da parte del centro.

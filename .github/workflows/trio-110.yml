@@ -1,0 +1,130 @@
+name: Trio 1.1.0 + Glooko lab (unsigned, not for dosing)
+
+on:
+  push:
+    branches: [trio-glooko-lab]
+    paths:
+      - .github/workflows/trio-110.yml
+      - trio-110/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trio-110-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TRIO_COMMIT: 3491b2b12894cabc5701f9b036be00e25c685485
+
+jobs:
+  algorithm-tests:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: build-control
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: nightscout/Trio
+          ref: main
+          path: upstream
+          persist-credentials: false
+      - name: Select Xcode
+        run: bash build-control/trio-110/select-xcode.sh
+      - name: Verify official release commit
+        run: python3 build-control/trio-110/prepare.py upstream
+      - name: Run upstream algorithm unit tests
+        working-directory: upstream
+        run: |
+          set -o pipefail
+          swift test --package-path AlgorithmPackage 2>&1 | tee "$RUNNER_TEMP/trio-algorithm-tests.log"
+      - name: Upload test output
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: Trio-1.1.0-Glooko-algorithm-test-log
+          path: ${{ runner.temp }}/trio-algorithm-tests.log
+          if-no-files-found: ignore
+
+  device-build:
+    runs-on: xcode-27
+    timeout-minutes: 105
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: build-control
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: nightscout/Trio
+          ref: main
+          path: upstream
+          submodules: recursive
+          persist-credentials: false
+      - name: Select Xcode
+        run: bash build-control/trio-110/select-xcode.sh
+      - name: Prepare unsigned build configuration
+        run: python3 build-control/trio-110/prepare.py upstream
+      - uses: actions/checkout@v5
+        with:
+          repository: nightscout/GlookoServiceKit
+          ref: 076d8f3938de373a504c6c2f49de0c56ebc26e2e
+          path: upstream/GlookoServiceKit
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Apply integration only to pinned base
+        run: |
+          set -euo pipefail
+          git -C upstream switch -c trio-glooko-lab
+          python3 build-control/trio-110/glooko.py upstream > "$RUNNER_TEMP/overlay.json"
+          python3 build-control/trio-110/test-link.py
+          plutil -lint upstream/Trio.xcodeproj/project.pbxproj
+      - name: Archive isolated experimental build
+        working-directory: upstream
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -workspace Trio.xcworkspace \
+            -scheme Trio \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Trio.xcarchive" \
+            -derivedDataPath "$RUNNER_TEMP/TrioDerivedData" \
+            -onlyUsePackageVersionsFromResolvedFile \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY= \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            2>&1 | tee "$RUNNER_TEMP/trio-build.log"
+      - name: Package and inspect the unsigned IPA
+        run: |
+          bash build-control/trio-110/package-lab.sh
+          cp "$RUNNER_TEMP/overlay.json" artifacts/
+          cp upstream/LICENSE.txt artifacts/Trio-LICENSE.txt
+          cp upstream/NOTICE.md artifacts/Trio-NOTICE.md
+          cp upstream/GlookoServiceKit/LICENSE artifacts/GlookoServiceKit-LICENSE.txt
+      - name: Surface compiler errors
+        if: failure()
+        run: |
+          if [ -f "$RUNNER_TEMP/trio-build.log" ]; then
+            grep -nE 'error:|Undefined symbol|BUILD FAILED|ARCHIVE FAILED|PhaseScriptExecution failed' "$RUNNER_TEMP/trio-build.log" | tail -n 60 || true
+          fi
+      - name: Upload unsigned app and provenance
+        uses: actions/upload-artifact@v6
+        with:
+          name: Trio-1.1.0-Glooko-unsigned-IPA
+          path: ${{ github.workspace }}/artifacts/
+          if-no-files-found: error
+      - name: Upload archive log
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: Trio-1.1.0-Glooko-build-log
+          path: ${{ runner.temp }}/trio-build.log
+          if-no-files-found: ignore
